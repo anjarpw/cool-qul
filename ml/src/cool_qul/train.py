@@ -3,9 +3,16 @@
     python -m cool_qul.train data/synthetic --epochs 5
     python -m cool_qul.train data/recordings --epochs 80 --out outputs/run1
 
-Each epoch: batching_with_shuffling() calls train_step() once per batch of 32:
+Each epoch: batching_with_shuffling() calls train_step() once per batch of 8:
     forward -> loss (CTC per recording, averaged) -> backward -> clip -> Adam
 Then the validation error rate; the best weights are kept.
+
+CTC first goes through a "blank" stage: the model outputs blank nearly everywhere, the error
+sits flat at 85-100% for 10-20 epochs, then it starts hearing sounds. Two settings matter here:
+    batch size 8      a few hundred takes in batches of 32 is only ~8 weight updates an epoch;
+                      batches of 8 give 4x as many, which is what gets it out of that stage
+    learning rate     only lowered after WARMUP_EPOCHS, and gently: lowering it on the flat
+                      error of the blank stage froze it there for good (85% held-out error)
 """
 
 import argparse
@@ -52,7 +59,14 @@ def error_rate(model: nn.Module, recordings, head: str = "joint") -> float:
     return errors / max(total, 1)
 
 
-def train_recordings(train_set, val_set, epochs: int = 80, batch_size: int = 32, lr: float = 1e-3,
+BATCH_SIZE = 8
+WARMUP_EPOCHS = 40       # no learning-rate cuts before this
+LR_PATIENCE = 20         # epochs without a better held-out error before the learning rate drops
+LR_FACTOR = 0.3
+MIN_LR = 1e-5
+
+
+def train_recordings(train_set, val_set, epochs: int = 150, batch_size: int = BATCH_SIZE, lr: float = 1e-3,
                      save=None, on_epoch=None, should_stop=None) -> float:
     """The training loop. Returns the best validation error (nan without a validation set).
 
@@ -62,7 +76,8 @@ def train_recordings(train_set, val_set, epochs: int = 80, batch_size: int = 32,
     """
     model = SoundModel()
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.1, patience=5)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=LR_FACTOR, patience=LR_PATIENCE,
+                                                           min_lr=MIN_LR)
     step = make_train_step(model, optimizer)
     stopping = should_stop or (lambda: False)
 
@@ -76,7 +91,7 @@ def train_recordings(train_set, val_set, epochs: int = 80, batch_size: int = 32,
             break
         err = error_rate(model, val_set)
         loss = sum(losses) / len(losses)
-        if val_set:
+        if val_set and epoch > WARMUP_EPOCHS:
             scheduler.step(err)
         improved = not val_set or err < best
         if improved:
@@ -84,13 +99,14 @@ def train_recordings(train_set, val_set, epochs: int = 80, batch_size: int = 32,
             if save:
                 save(model)
         if on_epoch:
-            on_epoch({"epoch": epoch, "loss": loss, "val_error": err, "best": best, "improved": improved})
+            on_epoch({"epoch": epoch, "loss": loss, "val_error": err, "best": best, "improved": improved,
+                      "lr": optimizer.param_groups[0]["lr"]})
         if stopping():
             break
     return best
 
 
-def train(data_dir: str, epochs: int = 80, batch_size: int = 32, lr: float = 1e-3,
+def train(data_dir: str, epochs: int = 150, batch_size: int = BATCH_SIZE, lr: float = 1e-3,
           out_dir: str = "outputs") -> Path:
     recordings = load_dataset(data_dir)
     train_set = [r for r in recordings if r.split == "train"]
@@ -109,8 +125,8 @@ def train(data_dir: str, epochs: int = 80, batch_size: int = 32, lr: float = 1e-
 def main():
     p = argparse.ArgumentParser(description="Train the Arabic sound detector")
     p.add_argument("data", help="folder with .wav files and metadata.jsonl")
-    p.add_argument("--epochs", type=int, default=80)
-    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--epochs", type=int, default=150)
+    p.add_argument("--batch-size", type=int, default=BATCH_SIZE)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--out", default="outputs")
     a = p.parse_args()

@@ -30,7 +30,7 @@ Endpoints:
     DELETE /api/recordings/{id}     remove the row; returns it so the caller can delete files
 
     GET    /api/training            the training now (or last), and what there is to train on
-    POST   /api/training            {epochs, lr}: start training in the background
+    POST   /api/training            {epochs, lr, batch_size}: start training in the background
     POST   /api/training/stop       stop after the current batch (the best model so far is kept)
     GET    /api/runs                every training run, newest first
     GET    /api/runs/{run_id}       one run, with its per-epoch history
@@ -234,8 +234,9 @@ def training_status():
 
 
 class StartTraining(BaseModel):
-    epochs: int = 80
+    epochs: int = 150
     lr: float = 1e-3
+    batch_size: int = 8
 
 
 @app.post("/api/training")
@@ -244,8 +245,10 @@ def start_training(body: StartTraining):
         raise HTTPException(422, "epochs must be between 1 and 1000")
     if not 1e-5 <= body.lr <= 0.1:
         raise HTTPException(422, "learning rate must be between 0.00001 and 0.1")
+    if not 1 <= body.batch_size <= 64:
+        raise HTTPException(422, "batch size must be between 1 and 64")
     try:
-        return trainer.start(store.rows(), store.dir, body.epochs, body.lr)
+        return trainer.start(store.rows(), store.dir, body.epochs, body.lr, body.batch_size)
     except training.Busy as e:
         raise HTTPException(409, str(e))
     except ValueError as e:

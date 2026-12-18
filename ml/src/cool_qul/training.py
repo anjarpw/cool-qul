@@ -112,7 +112,7 @@ class Trainer:
     def running(self) -> bool:
         return self.thread is not None and self.thread.is_alive()
 
-    def start(self, rows: list[dict], records_dir: Path, epochs: int, lr: float, batch_size: int = 32) -> dict:
+    def start(self, rows: list[dict], records_dir: Path, epochs: int, lr: float, batch_size: int = 8) -> dict:
         with self.lock:
             if self.running:
                 raise Busy("a training is already running")
@@ -186,6 +186,7 @@ class Trainer:
             run["epoch"] = e["epoch"]
             run["history"].append({"epoch": e["epoch"], "loss": round(e["loss"], 4),
                                    "val_error": _clean(round(e["val_error"], 4))})
+            run["lr_now"] = e.get("lr")
             if e["improved"]:
                 run["best_val_error"] = _clean(round(e["best"], 4))
                 run["best_epoch"] = e["epoch"]

@@ -153,6 +153,7 @@ export interface Run {
   message: string;
   epochs: number;
   lr: number;
+  batch_size: number;
   takes: number;
   train_takes: number;
   val_takes: number;
@@ -189,9 +190,10 @@ export async function trainingStatus(): Promise<TrainingStatus> {
   return check(await fetch("/api/training", { cache: "no-store" }));
 }
 
-export async function startTraining(epochs: number, lr: number): Promise<Run> {
+export async function startTraining(epochs: number, lr: number, batchSize = 8): Promise<Run> {
   return check(await fetch("/api/training", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ epochs, lr }),
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ epochs, lr, batch_size: batchSize }),
   }));
 }
 

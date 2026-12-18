@@ -28,8 +28,9 @@ export default function TrainPage() {
   const [status, setStatus] = useState<TrainingStatus | null>(null);
   const [runs, setRuns] = useState<Run[]>([]);
   const [runId, setRunId] = useState<string | null>(null);
-  const [epochs, setEpochs] = useState(80);
+  const [epochs, setEpochs] = useState(150);
   const [lr, setLr] = useState(0.001);
+  const [batchSize, setBatchSize] = useState(8);
   const [error, setError] = useState<string | null>(null);
 
   const current = status?.current && "run_id" in status.current ? status.current : null;
@@ -56,7 +57,7 @@ export default function TrainPage() {
 
   async function start() {
     try {
-      await startTraining(epochs, lr);
+      await startTraining(epochs, lr, batchSize);
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -88,6 +89,8 @@ export default function TrainPage() {
             onChange={(e) => setEpochs(Number(e.target.value))} /></label>
           <label>Learning rate <input type="number" min={0.00001} max={0.1} step={0.0001} value={lr} disabled={live}
             onChange={(e) => setLr(Number(e.target.value))} /></label>
+          <label>Batch size <input type="number" min={1} max={64} value={batchSize} disabled={live}
+            onChange={(e) => setBatchSize(Number(e.target.value))} /></label>
           {live
             ? <button onClick={stop} disabled={current?.status === "stopping"}>
                 {current?.status === "stopping" ? "Stopping…" : "Stop"}
@@ -108,6 +111,8 @@ export default function TrainPage() {
             {(current.history?.length ?? 0) > 0 &&
               <TrainingChart history={current.history!} epochs={current.epochs} bestEpoch={current.best_epoch} />}
             <p className="meta">
+              The first 10–20 epochs often sit at 85–100% error: the model is still outputting
+              &ldquo;nothing&rdquo; (blank) everywhere. That is normal; it drops once it starts hearing sounds.
               Loss is what training pushes down. Held-out error is (wrong + missing + extra sounds) ÷ sounds, on takes
               the model never trained on: that is the number that matters. The model from the best epoch is kept.
             </p>
@@ -120,7 +125,7 @@ export default function TrainPage() {
         {runs.length === 0 ? <p className="meta">No runs yet.</p> : (
           <table className="runs">
             <thead>
-              <tr><th>Test with</th><th>Run</th><th>Status</th><th>Takes</th><th>Words</th><th>Epochs</th><th>Best error</th></tr>
+              <tr><th>Test with</th><th>Run</th><th>Status</th><th>Takes</th><th>Words</th><th>Epochs</th><th>Batch</th><th>Best error</th></tr>
             </thead>
             <tbody>
               {runs.map((r) => (
@@ -134,6 +139,7 @@ export default function TrainPage() {
                   <td>{r.takes}</td>
                   <td>{r.words}</td>
                   <td>{r.epoch}/{r.epochs}</td>
+                  <td>{r.batch_size}</td>
                   <td>{pct(r.best_val_error)}{r.best_epoch !== null && <span className="meta"> @{r.best_epoch}</span>}</td>
                 </tr>
               ))}
