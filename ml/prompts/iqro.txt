@@ -1,0 +1,34 @@
+# Recording prompts, one per line, in Buckwalter.
+# The recording page shows them in Arabic. Lines starting with # are ignored.
+#   a i u = fatha kasra damma, o = sukun, ~ = shaddah, A = alif, E = ع, S = ص, > < = hamza
+
+# single syllables
+ba
+bi
+bu
+fa
+ya
+Dha
+him
+hum
+maA
+bayo
+rab~
+
+# two syllables
+qaAla
+qaAlato
+fiyhimo
+humaA
+<in~a
+
+# three syllables
+faEala
+yafoEalu
+yaEomalu
+kataba
+jalasa
+darasa
+samiEa
+naSara
+*ahaba

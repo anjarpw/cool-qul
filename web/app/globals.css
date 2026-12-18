@@ -1,0 +1,80 @@
+:root {
+  --bg: #f7f6f2;
+  --card: #ffffff;
+  --ink: #1f1e1c;
+  --muted: #6b6a66;
+  --line: #e3e1da;
+  --accent: #0f6e56;
+  --accent-soft: #e1f5ee;
+  --warn: #8a5a00;
+  --warn-soft: #fbf0d9;
+  --bad: #a32d2d;
+  --bad-soft: #fcebeb;
+  --rec: #c0392b;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
+
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; }
+.setup { display: flex; gap: 8px; flex-wrap: wrap; }
+.setup label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+input, select {
+  font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+}
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 24px; margin-top: 16px; }
+.progress { display: flex; justify-content: space-between; color: var(--muted); font-size: 14px; }
+.speed { font-weight: 600; color: var(--accent); }
+
+.arabic {
+  font-family: "Amiri", "Noto Naskh Arabic", "Traditional Arabic", "Arial", serif;
+  font-size: 88px; line-height: 1.6; text-align: center; direction: rtl; margin: 8px 0 0;
+}
+.bw { text-align: center; color: var(--muted); font-family: ui-monospace, Consolas, monospace; }
+.sounds { text-align: center; font-size: 14px; color: var(--muted); }
+
+.controls { display: flex; justify-content: center; gap: 12px; margin-top: 20px; flex-wrap: wrap; }
+button {
+  font: inherit; border: 1px solid var(--line); background: var(--card); border-radius: 999px;
+  padding: 10px 20px; cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.record { background: var(--rec); border-color: var(--rec); color: #fff; min-width: 160px; }
+button.record.on { animation: pulse 1s infinite; }
+@keyframes pulse { 50% { opacity: 0.7; } }
+.hint { text-align: center; font-size: 13px; color: var(--muted); margin-top: 8px; }
+
+.different { margin-top: 16px; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.different input[type="text"] { width: 260px; text-align: center; font-family: ui-monospace, Consolas, monospace; }
+.different .preview { font-family: "Amiri", "Noto Naskh Arabic", serif; font-size: 32px; direction: rtl; }
+
+.msg { border-radius: 10px; padding: 10px 14px; margin-top: 16px; font-size: 14px; }
+.msg.ok { background: var(--accent-soft); color: var(--accent); }
+.msg.warn { background: var(--warn-soft); color: var(--warn); }
+.msg.bad { background: var(--bad-soft); color: var(--bad); }
+
+.result img { width: 100%; border: 1px solid var(--line); border-radius: 8px; margin-top: 12px; }
+.meta { font-size: 13px; color: var(--muted); }
+
+h2 { font-size: 16px; margin: 32px 0 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+td.ar { font-family: "Amiri", "Noto Naskh Arabic", serif; font-size: 22px; direction: rtl; }
+
+.spectrogram { margin: 12px 0 0; }
+.spectrogram .scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: #000; }
+.spectrogram canvas { display: block; image-rendering: pixelated; cursor: crosshair; }
+.spectrogram figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; font-family: ui-monospace, Consolas, monospace; }
+tr.selected td { background: var(--accent-soft); }
+td button { padding: 4px 10px; font-size: 13px; }

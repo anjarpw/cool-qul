@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Recordings, generated audio and trained models stay out of git
+ml/data/*
+!ml/data/README.md
+*.wav
+*.pt
+*.onnx
+ml/outputs/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+.env
+.env.local
+*.tsbuildinfo
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
