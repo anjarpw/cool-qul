@@ -62,7 +62,8 @@ def test_register_trims_in_place_writes_npy_and_row(client):
     assert spec.shape == (row["frames"], 40) and spec.dtype == np.float32
 
     line = json.loads((folder / "metadata.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert list(line) == ["record_id", "label", "path_to_wav", "speed", "created_at"]
+    assert list(line) == ["record_id", "label", "path_to_wav", "speed", "recording_session", "created_at"]
+    assert line["recording_session"] is None
 
 
 def test_rejected_take_changes_nothing(client):
@@ -112,3 +113,61 @@ def test_training_reads_registered_takes(client):
     from cool_qul.data import load_dataset
     recs = load_dataset(folder)
     assert len(recs) == 1 and recs[0].text == "كَتَبَ" and recs[0].audio_path.exists()
+
+
+def test_quiet_take_is_saved_with_a_warning(client):
+    c, folder = client
+    rid, rel = write_take(folder)
+    from cool_qul.audio import load_audio, save_audio
+    save_audio(folder / rel, load_audio(folder / rel) * 0.2)      # peak 0.3 -> 0.06
+    r = register(c, rid, rel)
+    assert r.status_code == 200
+    assert any(w.startswith("quiet: loudest point is 6%") for w in r.json()["warnings"])
+
+
+def test_clicks_before_and_after_are_trimmed_away(client):
+    """Key clicks at the start and end of a quiet 4 s take must not stretch the trim."""
+    c, folder = client
+    rid = str(uuid.uuid4())
+    rel = f"2026-12/{rid}.wav"
+    (folder / "2026-12").mkdir(parents=True, exist_ok=True)
+    x = torch.randn(64000) * 0.0005                          # 4 s of room noise
+    x[800:1100] += 0.08 * torch.randn(300)                   # click at 0.05 s (about 20 ms)
+    t = torch.arange(16000) / 16000
+    x[24000:40000] += 0.06 * torch.sin(2 * torch.pi * 200 * t) * torch.hann_window(16000)  # 1 s word, quiet
+    x[63000:63300] += 0.08 * torch.randn(300)                # click at 3.94 s
+    save_audio(folder / rel, x)
+    r = register(c, rid, rel)
+    assert r.status_code == 200, r.text
+    assert 800 < r.json()["duration_ms"] < 1350              # the word + 2 x 120 ms, not about 4 s
+
+
+def test_slow_reading_with_pauses_keeps_every_syllable(client):
+    c, folder = client
+    rid = str(uuid.uuid4())
+    rel = f"2026-12/{rid}.wav"
+    (folder / "2026-12").mkdir(parents=True, exist_ok=True)
+    t = torch.arange(4000) / 16000                           # 250 ms syllables
+    syl = 0.3 * torch.sin(2 * torch.pi * 200 * t) * torch.hann_window(4000)
+    gap = torch.zeros(6400)                                  # 400 ms pauses
+    x = torch.cat([torch.zeros(4800), syl, gap, syl, gap, syl, torch.zeros(4800)])
+    save_audio(folder / rel, x)
+    r = register(c, rid, rel, label="faEala", speed="slow")
+    assert r.status_code == 200
+    assert r.json()["duration_ms"] > 1500                    # 3 x 250 + 2 x 400 + margins
+
+
+def test_takes_of_one_session_share_its_id(client):
+    c, folder = client
+    session = str(uuid.uuid4())
+    for _ in range(3):
+        rid, rel = write_take(folder)
+        r = c.post("/api/recordings", json={"record_id": rid, "path_to_wav": rel, "label": "kataba",
+                                            "speed": "normal", "recording_session": session})
+        assert r.status_code == 200, r.text
+    rows = c.get("/api/recordings").json()
+    assert len(rows) == 3 and {r["recording_session"] for r in rows} == {session}
+    rid, rel = write_take(folder)
+    bad = c.post("/api/recordings", json={"record_id": rid, "path_to_wav": rel, "label": "kataba",
+                                          "recording_session": "session-1"})
+    assert bad.status_code == 422

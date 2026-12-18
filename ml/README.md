@@ -35,19 +35,58 @@ ml/data/records/                (RECORDS_DIR)
 ```
 
 Each row: `record_id`, `label` (what was said, in **Buckwalter**, e.g. `yafoEalu`),
-`path_to_wav` (relative to `RECORDS_DIR`), `speed` (the speed asked for) and `created_at`.
+`path_to_wav` (relative to `RECORDS_DIR`), `speed` (the speed asked for), `recording_session`
+(shared by the takes cut from one karaoke session; empty for a single take) and `created_at`.
+An older MySQL table needs the `ALTER TABLE` at the end of `db/schema.sql`.
 
 | Endpoint | |
 |---|---|
+| `GET /api/training` | the training now (or last), and how many takes there are to train on |
+| `POST /api/training` | `{epochs, lr}`: start training in a background thread (409 if one is running) |
+| `POST /api/training/stop` | stop after the current batch; the best model so far is kept |
+| `GET /api/runs`, `GET /api/runs/{run_id}` | every run (newest first); one run with its per-epoch history |
+| `POST /api/runs/{run_id}/hear` | multipart `file` (.wav) and optional `expected` (Buckwalter): what that run's model hears |
 | `GET /api/prompts/next` | next word to record, and the speed to ask for |
-| `POST /api/recordings` | `{record_id, path_to_wav, label, speed}`: trim, `.npy`, row. 422 with a reason if the take is unusable; nothing is changed then |
+| `GET /api/prompts` | the word list, with sections and take counts |
+| `GET /api/prompts/check?text=` | would this word be accepted (Buckwalter or Arabic) |
+| `POST /api/prompts` | `{words: [...]}`: add; returns what was added and what was refused, with reasons |
+| `PATCH /api/prompts` | `{prompt_bw, active}`: turn a word on or off (off = not offered for recording) |
+| `DELETE /api/prompts` | `{prompt_bw}`: remove an **added** word (its recordings stay); presets get 409 |
+| `POST /api/recordings` | `{record_id, path_to_wav, label, speed, recording_session}`: trim, `.npy`, row. 422 with a reason if the take is unusable; nothing is changed then |
 | `GET /api/recordings?limit=20` | latest rows |
 | `DELETE /api/recordings/{id}` | removes the row and returns it; the web app deletes the files |
 
 Paths that would leave `RECORDS_DIR` are refused.
 
-**MySQL:** create the table with `mysql -u root -p < db/schema.sql` and fill in the `MYSQL_*`
-values in `.env`. With `MYSQL_HOST` empty, rows go to `metadata.jsonl`.
+**SQLite (simplest):** set `SQLITE_PATH=ml/data/cool_qul.db` in `.env`. One file holds
+everything; tables in `db/schema.sqlite.sql`, created on server start:
+
+| Table | What |
+|---|---|
+| `prompts` | the words to record: `prompt_bw`, `section`, `source` (preset/added), `active` |
+| `recordings` | one row per take: `record_id`, `label`, `path_to_wav`, `speed`, `recording_session`, `created_at` |
+| `training_runs` | one row per training: status, epochs planned/done, learning rate, batch size, take and word counts, best held-out error and epoch, `model_path` |
+| `training_epochs` | loss and held-out error of every epoch of every run |
+| `training_run_takes` | which takes each run trained on (`train`) and held out (`val`) |
+
+The audio (`.wav`), spectrograms (`.npy`) and weights (`ml/outputs/runs/<run_id>/model.pt`) stay
+files; the database stores their paths. To move existing files into it:
+`python -m cool_qul.import_sqlite` (shows what it would copy), then `--apply` (safe to run twice).
+Back it up by copying the `.db` file while the server is stopped.
+
+**MySQL:** fill in the `MYSQL_*` values in `.env` and start the server: it creates the database
+and both tables from `db/schema.sql` if they are missing, and fills an empty `prompts` table from
+`ml/prompts/iqro.txt`. With `MYSQL_HOST` empty, recordings go to `metadata.jsonl` and the word list
+stays in `iqro.txt`.
+
+| Table | What |
+|---|---|
+| `recordings` | one row per take: `record_id`, `label`, `path_to_wav`, `speed`, `recording_session`, `created_at` |
+| `prompts` | the words to record: `prompt_bw`, `section`, `source` (preset/added), `active`, in order; edited on the web app's Settings page |
+
+**Switching an existing file setup to MySQL:** set `MYSQL_*`, then
+`python -m cool_qul.import_jsonl` (shows what it would copy) and
+`python -m cool_qul.import_jsonl --apply` (copies the rows of `metadata.jsonl`; safe to run twice).
 
 Prompts come from `ml/prompts/iqro.txt` (`PROMPTS_FILE`), one Buckwalter word per line.
 
@@ -70,6 +109,11 @@ python -m cool_qul.visualize data/synthetic/00001.wav --conv1 --weights outputs/
 | `src/cool_qul/buckwalter.py` | Arabic <-> Buckwalter, exact and reversible |
 | `src/cool_qul/storage.py` | registering a take: path check, trim in place, `.npy`, the row (MySQL or JSONL) |
 | `src/cool_qul/config.py` | reads the repo-root `.env`, resolves `RECORDS_DIR` |
+| `src/cool_qul/training.py` | training from the web app (background thread, run folders), testing a take |
+| `src/cool_qul/sqlite_db.py` | SQLite storage: word list, takes, training runs |
+| `src/cool_qul/import_sqlite.py` | copies iqro.txt, metadata.jsonl and run.json files into SQLite |
+| `src/cool_qul/prompts.py` | the word list (MySQL `prompts` table or the file), checking new words |
+| `src/cool_qul/import_jsonl.py` | copies `metadata.jsonl` rows into MySQL |
 | `src/cool_qul/server.py` | FastAPI: prompts, register, list, delete row |
 | `db/schema.sql` | MySQL tables (`utf8mb4_bin`, so diacritics are never ignored) |
 | `prompts/iqro.txt` | words to record, in Buckwalter |
@@ -104,4 +148,4 @@ About 1.26 million weights.
 - speed augmentation
 - ONNX export for the web app
 - loading training data straight from MySQL (JSONL mode works now)
-- speed thresholds are fixed (2.2 and 4 syllables per second); per-reader ranges later
+- measured speed uses the fixed standard (0.6 / 0.35 / 0.22 s per syllable); per-reader ranges later

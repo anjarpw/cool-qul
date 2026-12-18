@@ -1,6 +1,8 @@
 # Recording prompts, one per line, in Buckwalter.
-# The recording page shows them in Arabic. Lines starting with # are ignored.
-#   a i u = fatha kasra damma, o = sukun, ~ = shaddah, A = alif, E = ع, S = ص, > < = hamza
+# The recording page shows them in Arabic. Lines starting with # are section names.
+# "!" before a word turns it off (Settings page does this). Words here are presets: they can be
+# turned off in Settings but not removed. Words added in Settings go under "# added in settings".
+#   a i u = fatha kasra damma, o = sukun, ~ = shaddah, A = alif, E = ع, S = ص, D = ض, > < = hamza
 
 # single syllables
 ba
@@ -8,7 +10,7 @@ bi
 bu
 fa
 ya
-Dha
+Da
 him
 hum
 maA
@@ -32,3 +34,15 @@ darasa
 samiEa
 naSara
 *ahaba
+
+# added in settings
+fahama
+>alama
+sajada
+>a
+<i
+batava
+jaHaxa
+da*araza
+sa$aSaDa
+TaZa

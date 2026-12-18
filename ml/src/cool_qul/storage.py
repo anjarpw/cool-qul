@@ -4,9 +4,11 @@ The Next.js app writes RECORDS_DIR/2026-12/<record_id>.wav and calls register().
 
     the .wav is trimmed in place (120 ms of silence kept each side)
     2026-12/<record_id>.npy    spectrogram of the trimmed audio, float32 [frames x 40]
-    one row:  record_id, label (Buckwalter), path_to_wav (relative), speed, created_at
+    one row:  record_id, label (Buckwalter), path_to_wav (relative), speed,
+              recording_session, created_at
 
     MySQL   when MYSQL_HOST is set (see db/schema.sql)
+    SQLite  when SQLITE_PATH is set (see db/schema.sqlite.sql)
     JSONL   otherwise: RECORDS_DIR/metadata.jsonl, which training reads directly
 
 If the take is rejected, nothing is changed: the web app deletes its .wav.
@@ -23,11 +25,11 @@ import numpy as np
 
 from .audio import load_audio, measure_speed, save_audio, spectrogram, trim
 from .buckwalter import from_buckwalter, is_buckwalter
-from .labels import VOWEL_SOUNDS, text_to_sounds
+from .labels import VOWEL_SOUNDS, syllabify, syllable_units, text_to_sounds
 
-MAX_SECONDS = 3.0
+MAX_SECONDS = 4.25    # the page records at most 4 s; trimming adds at most 2 x 120 ms of padding
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-COLUMNS = ["record_id", "label", "path_to_wav", "speed", "created_at"]
+COLUMNS = ["record_id", "label", "path_to_wav", "speed", "recording_session", "created_at"]
 
 
 class RecordingRejected(ValueError):
@@ -51,7 +53,7 @@ class JsonlBackend:
 
     def insert(self, row: dict) -> None:
         with open(self.path, "a", encoding="utf-8") as f:
-            f.write(json.dumps({c: row[c] for c in COLUMNS}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({c: row.get(c) for c in COLUMNS}, ensure_ascii=False) + "\n")
 
     def rows(self) -> list[dict]:
         if not self.path.exists():
@@ -75,32 +77,50 @@ class JsonlBackend:
         return True
 
 
+def mysql_connect(database: bool = True):
+    """A new connection using the MYSQL_* settings (rows come back as dicts)."""
+    import pymysql
+    return pymysql.connect(
+        host=os.environ["MYSQL_HOST"], port=int(os.environ.get("MYSQL_PORT") or 3306),
+        user=os.environ.get("MYSQL_USER") or "root", password=os.environ.get("MYSQL_PASSWORD", ""),
+        database=os.environ.get("MYSQL_DATABASE") or "cool_qul" if database else None,
+        charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor, autocommit=True)
+
+
+def ensure_schema() -> None:
+    """Create the database and tables from db/schema.sql if they do not exist yet."""
+    schema = Path(__file__).resolve().parents[2] / "db" / "schema.sql"
+    # drop comments first: they contain ";" that would split a statement
+    sql = "\n".join(re.sub(r"(^|\s)--(\s.*)?$", "", ln) for ln in schema.read_text(encoding="utf-8").splitlines())
+    name = os.environ.get("MYSQL_DATABASE") or "cool_qul"
+    sql = sql.replace("cool_qul", name)
+    with mysql_connect(database=False) as db, db.cursor() as cur:
+        for statement in sql.split(";"):
+            if statement.strip():
+                cur.execute(statement)
+
+
 class MySQLBackend:
     """The recordings table from db/schema.sql."""
     name = "mysql"
 
     def __init__(self):
-        import pymysql
-        self.connect = lambda: pymysql.connect(
-            host=os.environ["MYSQL_HOST"], port=int(os.environ.get("MYSQL_PORT", 3306)),
-            user=os.environ.get("MYSQL_USER", "root"), password=os.environ.get("MYSQL_PASSWORD", ""),
-            database=os.environ.get("MYSQL_DATABASE", "cool_qul"), charset="utf8mb4",
-            cursorclass=pymysql.cursors.DictCursor, autocommit=True)
+        self.connect = mysql_connect
 
     def insert(self, row: dict) -> None:
         with self.connect() as db, db.cursor() as cur:
-            cur.execute("INSERT INTO recordings (record_id, label, path_to_wav, speed, created_at) "
-                        "VALUES (%s, %s, %s, %s, %s)", [row[c] for c in COLUMNS])
+            cur.execute(f"INSERT INTO recordings ({', '.join(COLUMNS)}) "
+                        f"VALUES ({', '.join(['%s'] * len(COLUMNS))})", [row.get(c) for c in COLUMNS])
 
     def rows(self) -> list[dict]:
         with self.connect() as db, db.cursor() as cur:
-            cur.execute("SELECT record_id, label, path_to_wav, speed, created_at "
+            cur.execute(f"SELECT {', '.join(COLUMNS)} "
                         "FROM recordings ORDER BY created_at")
             return [self._clean(r) for r in cur.fetchall()]
 
     def get(self, record_id: str) -> dict | None:
         with self.connect() as db, db.cursor() as cur:
-            cur.execute("SELECT record_id, label, path_to_wav, speed, created_at "
+            cur.execute(f"SELECT {', '.join(COLUMNS)} "
                         "FROM recordings WHERE record_id = %s", (record_id,))
             r = cur.fetchone()
         return self._clean(r) if r else None
@@ -117,7 +137,13 @@ class MySQLBackend:
 
 
 def make_backend(records_dir: Path):
-    return MySQLBackend() if os.environ.get("MYSQL_HOST") else JsonlBackend(records_dir)
+    if os.environ.get("MYSQL_HOST"):
+        ensure_schema()
+        return MySQLBackend()
+    from .sqlite_db import SQLiteBackend, sqlite_path
+    if sqlite_path():
+        return SQLiteBackend(sqlite_path())
+    return JsonlBackend(records_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -139,15 +165,19 @@ class RecordStore:
             raise RecordingRejected(f"path is outside the records folder: {path_to_wav!r}")
         return full
 
-    def register(self, record_id: str, path_to_wav: str, label: str, speed: str | None = None) -> dict:
+    def register(self, record_id: str, path_to_wav: str, label: str, speed: str | None = None,
+                 recording_session: str | None = None) -> dict:
         """The web app wrote path_to_wav (relative to RECORDS_DIR); label = what was said,
-        in Buckwalter; speed = the speed asked for (stored as given).
+        in Buckwalter; speed = the speed asked for (stored as given); recording_session = the
+        id shared by takes sliced from one continuous recording (None for a single take).
 
         Trims the .wav in place, writes the .npy next to it and inserts the row.
         Returns the row plus extra info for the page (sounds, frames, warnings).
         Raises RecordingRejected when the take cannot be used; then nothing has changed."""
         if not UUID.fullmatch(record_id or ""):
             raise RecordingRejected(f"record_id must be a UUID: {record_id!r}")
+        if recording_session and not UUID.fullmatch(recording_session):
+            raise RecordingRejected(f"recording_session must be a UUID: {recording_session!r}")
         if speed not in (None, "", "slow", "normal", "fast"):
             raise RecordingRejected(f"speed must be slow, normal or fast: {speed!r}")
         label = (label or "").strip()
@@ -177,12 +207,13 @@ class RecordStore:
         np.save(wav.with_suffix(".npy"), spec.numpy().astype(np.float32))
 
         row = {"record_id": record_id, "label": label, "path_to_wav": path_to_wav,
-               "speed": speed or None, "created_at": datetime.now().isoformat(timespec="seconds")}
+               "speed": speed or None, "recording_session": recording_session or None,
+               "created_at": datetime.now().isoformat(timespec="seconds")}
         self.backend.insert(row)
 
         warnings = list(info["problems"])
         syllables = sum(1 for s in sounds if s in VOWEL_SOUNDS)
-        measured = measure_speed(syllables, info["speech_ms"])
+        measured = measure_speed(syllables, info["speech_ms"], syllable_units(syllabify(sounds)))
         if speed and measured and measured != speed:
             warnings.append(f"asked {speed}, sounded {measured}")
         return dict(row, sounds=sounds, frames=int(spec.shape[0]),

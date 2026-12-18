@@ -4,12 +4,17 @@ import { useEffect, useRef, useState } from "react";
 import type { Matrix } from "@/lib/npy";
 
 /**
- * Draws a spectrogram [frames x 40] on a canvas: time across, mel bands up (low at the bottom),
+ * Draws a spectrogram [frames x 40] on a canvas, stretched to the full width so the whole
+ * recording is visible without scrolling: time across, mel bands up (low at the bottom),
  * a faint line every 40 ms (one model slice). Hover shows the time, band and value.
+ *
+ * cursor: seconds into the recording; draws a vertical line there (the playback position).
+ * onSeek: called with seconds when the spectrogram is clicked.
  */
 
-const CELL_W = 5; // px per 10 ms frame
+export const CELL_W = 5; // px per 10 ms frame
 const CELL_H = 6; // px per mel band
+const FRAME_SECONDS = 0.01;
 
 // dark -> bright, a short "magma"-like ramp
 const RAMP: [number, number, number][] = [
@@ -24,7 +29,9 @@ function colour(t: number): [number, number, number] {
   return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
 }
 
-export default function Spectrogram({ spec }: { spec: Matrix }) {
+export default function Spectrogram({
+  spec, cursor = null, onSeek,
+}: { spec: Matrix; cursor?: number | null; onSeek?: (seconds: number) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [hover, setHover] = useState<string | null>(null);
 
@@ -65,10 +72,18 @@ export default function Spectrogram({ spec }: { spec: Matrix }) {
     }
   }, [spec]);
 
-  function onMove(e: React.MouseEvent<HTMLCanvasElement>) {
+  // the canvas is stretched to the full width, so the playback line is placed in %
+  const cursorPct = cursor === null ? null : Math.min(100, (cursor / (spec.rows * FRAME_SECONDS)) * 100);
+
+  function frameAt(e: React.MouseEvent<HTMLCanvasElement>) {
     const box = e.currentTarget.getBoundingClientRect();
     const r = Math.floor(((e.clientX - box.left) / box.width) * spec.rows);
     const c = spec.cols - 1 - Math.floor(((e.clientY - box.top) / box.height) * spec.cols);
+    return { r, c };
+  }
+
+  function onMove(e: React.MouseEvent<HTMLCanvasElement>) {
+    const { r, c } = frameAt(e);
     if (r < 0 || r >= spec.rows || c < 0 || c >= spec.cols) return;
     const v = spec.data[r * spec.cols + c];
     setHover(`${r * 10} ms · slice ${Math.floor(r / 4) + 1} · band ${c + 1} · ${v.toFixed(2)}`);
@@ -77,11 +92,21 @@ export default function Spectrogram({ spec }: { spec: Matrix }) {
   const slices = Math.floor(spec.rows / 4);
   return (
     <figure className="spectrogram">
-      <div className="scroll">
-        <canvas ref={canvas} onMouseMove={onMove} onMouseLeave={() => setHover(null)} />
+      <div className="frame">
+        <div className="plane">
+          <canvas
+            ref={canvas}
+            onMouseMove={onMove}
+            onMouseLeave={() => setHover(null)}
+            onClick={(e) => onSeek?.(frameAt(e).r * FRAME_SECONDS)}
+            style={{ cursor: onSeek ? "pointer" : "crosshair" }}
+          />
+          {cursorPct !== null && <div className="playhead" style={{ left: `${cursorPct}%` }} />}
+        </div>
       </div>
       <figcaption>
         {hover ?? `${spec.rows} × ${spec.cols} · ${spec.rows * 10} ms · ${slices} slices of 40 ms · low bands at the bottom`}
+        {onSeek && !hover ? " · click to play from there" : ""}
       </figcaption>
     </figure>
   );

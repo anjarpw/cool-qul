@@ -6,7 +6,8 @@ import { isBuckwalter } from "@/lib/buckwalter";
 import { RECORDS_DIR, python } from "@/lib/server/config";
 
 /**
- * POST /api/takes  (multipart: audio = 16 kHz mono WAV, label = Buckwalter, speed)
+ * POST /api/takes  (multipart: audio = 16 kHz mono WAV, label = Buckwalter, speed,
+ *                   recording_session = UUID shared by the takes of one karaoke session)
  *
  * 1. write RECORDS_DIR/<yyyy-mm>/<uuid>.wav
  * 2. ask Python to register it: trim in place, write the .npy, store the row
@@ -22,10 +23,14 @@ export async function POST(req: Request) {
   const audio = form.get("audio");
   const label = String(form.get("label") ?? "").trim();
   const speed = String(form.get("speed") ?? "") || null;
+  const session = String(form.get("recording_session") ?? "") || null;
 
   if (!(audio instanceof Blob) || audio.size === 0) return error(400, "no audio");
   if (audio.size > MAX_BYTES) return error(413, "audio too large");
   if (!label || !isBuckwalter(label)) return error(422, `label is not valid Buckwalter: ${label}`);
+  if (session && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(session)) {
+    return error(422, "recording_session must be a UUID");
+  }
 
   const bytes = Buffer.from(await audio.arrayBuffer());
   if (bytes.subarray(0, 4).toString() !== "RIFF" || bytes.subarray(8, 12).toString() !== "WAVE") {
@@ -48,7 +53,7 @@ export async function POST(req: Request) {
     res = await python("/api/recordings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ record_id: recordId, path_to_wav: rel, label, speed }),
+      body: JSON.stringify({ record_id: recordId, path_to_wav: rel, label, speed, recording_session: session }),
     });
   } catch {
     await removeFiles();

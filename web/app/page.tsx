@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Spectrogram from "@/components/Spectrogram";
+import LevelMeter from "@/components/LevelMeter";
+import PlayableSpectrogram from "@/components/PlayableSpectrogram";
+import SessionRecorder from "@/components/SessionRecorder";
+import SpeedGuide from "@/components/SpeedGuide";
 import {
   deleteRecording, loadSpectrogram, nextPrompt, recentRecordings, saveTake, wavFileUrl,
   type Prompt, type Recording, type SavedRecording, type Speed,
@@ -11,8 +14,10 @@ import type { Matrix } from "@/lib/npy";
 import { encodeWav, peak, toMono16k } from "@/lib/wav";
 
 type Phase = "idle" | "recording" | "review" | "saving" | "saved";
+type Mode = "session" | "single";
 
 const MAX_SECONDS = 4;
+const QUIET_PEAK = 0.1; // same threshold as the Python side (ml/src/cool_qul/audio.py)
 const SPEED_TEXT: Record<Speed, string> = {
   slow: "Read it slowly",
   normal: "Read it at normal speed",
@@ -20,6 +25,11 @@ const SPEED_TEXT: Record<Speed, string> = {
 };
 
 export default function RecordPage() {
+  const [mode, setModeState] = useState<Mode>("session");
+  useEffect(() => {
+    if (localStorage.getItem("coolqul.mode") === "single") setModeState("single");
+  }, []);
+  const setMode = (m: Mode) => { setModeState(m); localStorage.setItem("coolqul.mode", m); };
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [wav, setWav] = useState<Blob | null>(null);
@@ -30,10 +40,15 @@ export default function RecordPage() {
   const [spec, setSpec] = useState<Matrix | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recent, setRecent] = useState<Recording[]>([]);
-  const [viewing, setViewing] = useState<{ rec: Recording; spec: Matrix } | null>(null);
+  const [viewing, setViewing] = useState<{ rec: Recording; spec: Matrix; play: boolean } | null>(null);
+
+  const [elapsed, setElapsed] = useState(0);
+  const [level, setLevel] = useState<number | null>(null); // loudest point of the take, 0..1
+  const [liveStream, setLiveStream] = useState<MediaStream | null>(null);
 
   const recorder = useRef<MediaRecorder | null>(null);
   const stopTimer = useRef<number | null>(null);
+  const barFrame = useRef<number>(0);
 
   const loadPrompt = useCallback(async () => {
     setError(null);
@@ -42,13 +57,15 @@ export default function RecordPage() {
     setWav(null);
     setWavUrl(null);
     setDifferent(false);
+    setLevel(null);
     setPhase("idle");
     try {
       const p = await nextPrompt();
       setPrompt(p);
       setLabel(p.prompt_bw);
     } catch (e) {
-      setError(`Cannot reach the recording server: ${(e as Error).message}`);
+      const msg = (e as Error).message;
+      setError(msg.includes("turned off") ? `No word to record: ${msg}.` : `Cannot reach the recording server: ${msg}`);
     }
   }, []);
 
@@ -77,8 +94,10 @@ export default function RecordPage() {
       rec.ondataavailable = (e) => chunks.push(e.data);
       rec.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
+        setLiveStream(null);
         try {
           const samples = await toMono16k(new Blob(chunks, { type: rec.mimeType }));
+          setLevel(peak(samples));
           if (peak(samples) < 0.01) {
             setError("Nothing was heard. Check the microphone and try again.");
             setPhase("idle");
@@ -95,8 +114,19 @@ export default function RecordPage() {
       };
       recorder.current = rec;
       rec.start();
+      setLiveStream(stream);
       setPhase("recording");
       stopTimer.current = window.setTimeout(stopRecording, MAX_SECONDS * 1000);
+
+      // the bar: fills from left to right over MAX_SECONDS
+      const started = performance.now();
+      const tick = () => {
+        const s = (performance.now() - started) / 1000;
+        setElapsed(Math.min(s, MAX_SECONDS));
+        if (s < MAX_SECONDS && rec.state === "recording") barFrame.current = requestAnimationFrame(tick);
+      };
+      setElapsed(0);
+      barFrame.current = requestAnimationFrame(tick);
     } catch (e) {
       setError(`Microphone not available: ${(e as Error).message}`);
     }
@@ -104,6 +134,7 @@ export default function RecordPage() {
 
   function stopRecording() {
     if (stopTimer.current) window.clearTimeout(stopTimer.current);
+    cancelAnimationFrame(barFrame.current);
     if (recorder.current?.state === "recording") recorder.current.stop();
   }
 
@@ -137,9 +168,9 @@ export default function RecordPage() {
     setPhase(wav ? "review" : "idle");
   }
 
-  async function view(rec: Recording) {
+  async function view(rec: Recording, play = false) {
     try {
-      setViewing({ rec, spec: await loadSpectrogram(rec) });
+      setViewing({ rec, spec: await loadSpectrogram(rec), play });
     } catch (e) {
       setError((e as Error).message);
     }
@@ -148,6 +179,7 @@ export default function RecordPage() {
   // Keyboard: Space = record / stop, Enter = save, then next
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (mode !== "single") return; // the keyboard shortcuts belong to single-take mode
       const tag = (e.target as HTMLElement).tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "BUTTON") return;
       if (e.code === "Space") {
@@ -167,6 +199,12 @@ export default function RecordPage() {
     <main>
       <header>
         <h1>cool-qul · recording</h1>
+        <div className="tabs" role="tablist">
+          <button role="tab" aria-selected={mode === "session"} className={mode === "session" ? "on" : ""}
+            onClick={() => setMode("session")} disabled={phase === "recording"}>Session (karaoke)</button>
+          <button role="tab" aria-selected={mode === "single"} className={mode === "single" ? "on" : ""}
+            onClick={() => setMode("single")}>Single take</button>
+        </div>
       </header>
 
       {prompt && (
@@ -181,9 +219,20 @@ export default function RecordPage() {
           <p className="arabic">{prompt.prompt_ar}</p>
           <p className="bw">{prompt.prompt_bw}</p>
           <p className="sounds">
-            {prompt.sounds.join(" ")} · {prompt.syllables} syllable{prompt.syllables === 1 ? "" : "s"}
+            {prompt.syllable_parts.map((p) => p.text).join(" · ")} · {prompt.syllables} syllable{prompt.syllables === 1 ? "" : "s"}
           </p>
 
+          <SpeedGuide parts={prompt.syllable_parts} units={prompt.units} speed={prompt.speed_asked} />
+
+          {mode === "session" ? (
+            <SessionRecorder
+              prompt={prompt}
+              label={prompt.prompt_bw}
+              onSaved={loadRecent}
+              onNext={loadPrompt}
+            />
+          ) : (
+            <>
           <div className="controls">
             {phase === "recording" ? (
               <button className="record on" onClick={stopRecording}>■ Stop</button>
@@ -201,11 +250,25 @@ export default function RecordPage() {
             )}
             <button onClick={loadPrompt} disabled={phase === "recording" || phase === "saving"}>Skip</button>
           </div>
+          {phase === "recording" && (
+            <div className="rec-bar" aria-label="recording time">
+              <div className="fill" style={{ width: `${(elapsed / MAX_SECONDS) * 100}%` }} />
+              <span>{elapsed.toFixed(1)} / {MAX_SECONDS} s</span>
+            </div>
+          )}
+          {phase === "recording" && <LevelMeter stream={liveStream} />}
           <p className="hint">Space: record / stop · Enter: save, then next · stops by itself after {MAX_SECONDS} s</p>
 
           {wavUrl && phase !== "saved" && (
             <div className="controls">
               <audio src={wavUrl} controls />
+            </div>
+          )}
+
+          {phase === "review" && level !== null && level < QUIET_PEAK && (
+            <div className="msg warn">
+              ⚠ Quiet take: the loudest point is {Math.round(level * 100)}% of full scale. Move closer to
+              the microphone or raise its input level, then record again. You can still save this one.
             </div>
           )}
 
@@ -233,9 +296,11 @@ export default function RecordPage() {
               {saved.warnings.map((w) => (
                 <div key={w} className="msg warn">⚠ {w}</div>
               ))}
-              {spec && <Spectrogram spec={spec} />}
-              <audio src={wavFileUrl(saved)} controls style={{ width: "100%", marginTop: 8 }} />
+              {spec && <PlayableSpectrogram key={saved.record_id} src={wavFileUrl(saved)} spec={spec} />}
             </div>
+          )}
+
+            </>
           )}
 
           {error && <div className="msg bad">{error}</div>}
@@ -247,7 +312,7 @@ export default function RecordPage() {
       <h2>Latest takes</h2>
       <table>
         <thead>
-          <tr><th>Label</th><th>Buckwalter</th><th>Speed</th><th>Saved</th><th /><th /></tr>
+          <tr><th>Label</th><th>Buckwalter</th><th>Speed</th><th>Session</th><th>Saved</th><th /></tr>
         </thead>
         <tbody>
           {recent.map((r) => (
@@ -255,9 +320,12 @@ export default function RecordPage() {
               <td className="ar">{r.label_ar}</td>
               <td>{r.label}</td>
               <td>{r.speed ?? "–"}</td>
+              <td className="meta">{r.recording_session ? r.recording_session.slice(0, 8) : "–"}</td>
               <td>{r.created_at.replace("T", " ")}</td>
-              <td><audio src={wavFileUrl(r)} controls preload="none" style={{ height: 28 }} /></td>
-              <td><button onClick={() => view(r)}>Spectrogram</button></td>
+              <td>
+                <button onClick={() => view(r, true)} aria-label={`play ${r.label}`}>▶ Play</button>{" "}
+                <button onClick={() => view(r)}>Spectrogram</button>
+              </td>
             </tr>
           ))}
         </tbody>
@@ -269,7 +337,8 @@ export default function RecordPage() {
             <span><b>{viewing.rec.label}</b> · {viewing.rec.label_ar}</span>
             <span>{viewing.rec.path_to_wav}</span>
           </div>
-          <Spectrogram spec={viewing.spec} />
+          <PlayableSpectrogram key={`${viewing.rec.record_id}-${viewing.play}`} src={wavFileUrl(viewing.rec)}
+            spec={viewing.spec} autoPlay={viewing.play} />
         </section>
       )}
     </main>

@@ -19,6 +19,9 @@ node_modules/
 out/
 .env
 .env.local
+# HTTPS for phones (npm run dev:phone): keys stay on this PC
+web/certificates/
+web/public/cool-qul-ca.crt
 *.tsbuildinfo
 
 # Editors and OS

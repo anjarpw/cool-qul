@@ -52,6 +52,44 @@ def error_rate(model: nn.Module, recordings, head: str = "joint") -> float:
     return errors / max(total, 1)
 
 
+def train_recordings(train_set, val_set, epochs: int = 80, batch_size: int = 32, lr: float = 1e-3,
+                     save=None, on_epoch=None, should_stop=None) -> float:
+    """The training loop. Returns the best validation error (nan without a validation set).
+
+    save(model)        called whenever the validation error improves (every epoch without one)
+    on_epoch(info)     called after every epoch: {"epoch", "loss", "val_error", "best", "improved"}
+    should_stop()      checked before every batch; True ends training after that batch
+    """
+    model = SoundModel()
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.1, patience=5)
+    step = make_train_step(model, optimizer)
+    stopping = should_stop or (lambda: False)
+
+    def handler(batch):
+        return None if stopping() else step(batch)
+
+    best = float("inf")
+    for epoch in range(1, epochs + 1):
+        losses = [x for x in batching_with_shuffling(train_set, batch_size, handler) if x is not None]
+        if not losses:
+            break
+        err = error_rate(model, val_set)
+        loss = sum(losses) / len(losses)
+        if val_set:
+            scheduler.step(err)
+        improved = not val_set or err < best
+        if improved:
+            best = err
+            if save:
+                save(model)
+        if on_epoch:
+            on_epoch({"epoch": epoch, "loss": loss, "val_error": err, "best": best, "improved": improved})
+        if stopping():
+            break
+    return best
+
+
 def train(data_dir: str, epochs: int = 80, batch_size: int = 32, lr: float = 1e-3,
           out_dir: str = "outputs") -> Path:
     recordings = load_dataset(data_dir)
@@ -61,22 +99,10 @@ def train(data_dir: str, epochs: int = 80, batch_size: int = 32, lr: float = 1e-
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    model = SoundModel()
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.1, patience=5)
-    step = make_train_step(model, optimizer)
-
-    best = float("inf")
-    for epoch in range(1, epochs + 1):
-        losses = batching_with_shuffling(train_set, batch_size, step)
-        err = error_rate(model, val_set)
-        loss = sum(losses) / max(len(losses), 1)
-        print(f"epoch {epoch:3d}  loss {loss:8.3f}  val error {err:.3f}")
-        if val_set:
-            scheduler.step(err)
-        if err < best or not val_set:
-            best = err
-            torch.save(model.state_dict(), out / "best.pt")
+    train_recordings(
+        train_set, val_set, epochs, batch_size, lr,
+        save=lambda m: torch.save(m.state_dict(), out / "best.pt"),
+        on_epoch=lambda e: print(f"epoch {e['epoch']:3d}  loss {e['loss']:8.3f}  val error {e['val_error']:.3f}"))
     return out / "best.pt"
 
 

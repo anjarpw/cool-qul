@@ -4,6 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:phone": "node scripts/phone-cert.mjs && next dev -H 0.0.0.0 --experimental-https --experimental-https-key certificates/dev-key.pem --experimental-https-cert certificates/dev-cert.pem",
+    "cert": "node scripts/phone-cert.mjs",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit"

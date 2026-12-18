@@ -13,6 +13,7 @@ HOP = 160             # 10 ms
 N_FFT = 512           # each window is padded with zeros to 512 for the FFT
 N_MELS = 40
 MARGIN_FRAMES = 12    # the 120 ms of silence kept before the sound
+QUIET_PEAK = 0.10     # below this the take is saved with a "quiet" warning (below 0.01: refused)
 
 
 def load_audio(path) -> torch.Tensor:
@@ -49,6 +50,12 @@ def trim(audio: torch.Tensor, margin_ms: int = 120) -> tuple[torch.Tensor, dict]
     Loudness is measured as RMS per 10 ms. The background level is the quietest 10%
     of those. A frame counts as sound when it is above both 2.5 x background and
     8% of the loudest frame.
+
+    Loud frames closer than 250 ms are joined into one piece. A piece shorter than 80 ms
+    is dropped when a longer one exists: that is a click (the key or mouse that started
+    or stopped the recording), not a syllable. A slow reading with pauses between
+    syllables keeps every syllable, since each one lasts well over 80 ms.
+
     Returns (trimmed audio, info) where info has peak, speech_ms and problems found.
     """
     n = len(audio) // HOP
@@ -67,7 +74,15 @@ def trim(audio: torch.Tensor, margin_ms: int = 120) -> tuple[torch.Tensor, dict]
         return audio, info
     if (audio.abs() > 0.99).float().mean() > 0.001:
         info["problems"].append("clipped: move the microphone further away")
-    start, end = int(loud[0]) * HOP, (int(loud[-1]) + 1) * HOP
+    elif info["peak"] < QUIET_PEAK:
+        info["problems"].append(f"quiet: loudest point is {info['peak']:.0%} of full scale; "
+                                "move closer or raise the microphone level")
+    pieces = sound_pieces(loud.tolist())
+    longest = max(b - a for a, b in pieces)
+    kept = [(a, b) for a, b in pieces if b - a >= CLICK_FRAMES or b - a == longest]
+    if len(kept) < len(pieces):
+        info["clicks_removed"] = len(pieces) - len(kept)
+    start, end = kept[0][0] * HOP, kept[-1][1] * HOP
     info["speech_ms"] = round((end - start) * 1000 / SAMPLE_RATE)
     margin = margin_ms * SAMPLE_RATE // 1000
     cut = audio[max(0, start - margin): end + margin]
@@ -78,13 +93,39 @@ def trim(audio: torch.Tensor, margin_ms: int = 120) -> tuple[torch.Tensor, dict]
     return cut, info
 
 
-def measure_speed(syllables: int, speech_ms: int) -> str | None:
-    """slow / normal / fast from syllables per second. None for a single syllable.
-    Fixed thresholds for now; per-speaker ranges once there is enough data."""
+JOIN_FRAMES = 25      # loud frames closer than 250 ms belong to the same piece
+CLICK_FRAMES = 8      # a piece shorter than 80 ms is a click, not a syllable
+
+
+def sound_pieces(loud_frames: list[int]) -> list[tuple[int, int]]:
+    """Sorted loud frame numbers -> [(first, last + 1), ...], joining gaps under 250 ms."""
+    pieces: list[list[int]] = []
+    for f in loud_frames:
+        if pieces and f - pieces[-1][1] < JOIN_FRAMES:
+            pieces[-1][1] = f + 1
+        else:
+            pieces.append([f, f + 1])
+    return [(a, b) for a, b in pieces]
+
+
+# The speed standard, seconds per short syllable (CV); other shapes count more (labels.SHAPE_WEIGHT). Same numbers as the web app's guide table and bar
+# length (web/lib/session.ts, SECONDS_PER_SYLLABLE).
+SECONDS_PER_SYLLABLE = {"slow": 0.6, "normal": 0.35, "fast": 0.22}
+
+
+def measure_speed(syllables: int, speech_ms: int, units: float | None = None) -> str | None:
+    """slow / normal / fast: whichever standard the measured seconds per short syllable are
+    closest to (boundaries halfway: above 0.475 s is slow, below 0.285 s is fast).
+    units = the word's length in short syllables (labels.syllable_units); defaults to the
+    syllable count. None for a single syllable, which has no speed."""
     if syllables < 2 or speech_ms <= 0:
         return None
-    rate = syllables / (speech_ms / 1000)
-    return "slow" if rate < 2.2 else "fast" if rate > 4.0 else "normal"
+    per_unit = speech_ms / 1000 / (units or syllables)
+    if per_unit > (SECONDS_PER_SYLLABLE["slow"] + SECONDS_PER_SYLLABLE["normal"]) / 2:
+        return "slow"
+    if per_unit < (SECONDS_PER_SYLLABLE["normal"] + SECONDS_PER_SYLLABLE["fast"]) / 2:
+        return "fast"
+    return "normal"
 
 
 def frame_count(n_samples: int) -> int:

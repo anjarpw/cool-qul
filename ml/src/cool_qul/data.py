@@ -21,7 +21,7 @@ from .audio import augment, frame_count, load_audio, spec_augment, spectrogram
 from .buckwalter import from_buckwalter
 from .labels import text_to_labels
 
-MAX_FRAMES = 300           # 3 s cap for training
+MAX_FRAMES = 425           # about 4.25 s: the longest take the recording page can produce
 
 
 @dataclass
@@ -31,6 +31,7 @@ class Recording:
     speaker: str = ""
     speed: str = ""        # measured: slow / normal / fast (metadata only)
     split: str = "train"   # train / val / test
+    record_id: str = ""
 
     @property
     def frames(self) -> int:
@@ -60,8 +61,8 @@ def load_dataset(folder: str | Path) -> list[Recording]:
 
 
 def category(frames: int) -> str:
-    """A: up to 1 s, B: up to 2 s, C: up to 3 s."""
-    return "A" if frames <= 100 else "B" if frames <= 200 else "C"
+    """A: up to 1 s, B: up to 2 s, C: up to 3 s, D: longer."""
+    return "A" if frames <= 100 else "B" if frames <= 200 else "C" if frames <= 300 else "D"
 
 
 def batching_with_shuffling(recordings, batch_size, handler_fn):
@@ -71,7 +72,7 @@ def batching_with_shuffling(recordings, batch_size, handler_fn):
     shuffle the order of all batches (A, B and C mixed), call handler_fn(batch) on each.
     Returns the handler's results.
     """
-    groups: dict[str, list[Recording]] = {"A": [], "B": [], "C": []}
+    groups: dict[str, list[Recording]] = {"A": [], "B": [], "C": [], "D": []}
     for r in recordings:
         if r.frames <= MAX_FRAMES:
             groups[category(r.frames)].append(r)
